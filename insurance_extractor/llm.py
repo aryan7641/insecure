@@ -30,17 +30,18 @@ class CompactLLMExtractor:
         self._provider = self._detect_provider()
 
     def _detect_provider(self) -> str:
+        # An explicitly selected model must determine its provider. Otherwise, an
+        # environment with both credentials can send a Gemini model to OpenAI (or
+        # the reverse) before the intended provider is ever attempted.
+        model_name = self.model.lower()
+        if "gpt" in model_name or "o1" in model_name or "o3" in model_name:
+            return "openai"
+        if "gemini" in model_name:
+            return "gemini"
         if os.environ.get("OPENAI_API_KEY"):
             return "openai"
         if os.environ.get("GEMINI_API_KEY"):
             return "gemini"
-        # If model name hints provider
-        if "gpt" in self.model.lower() or "o1" in self.model.lower() or "o3" in self.model.lower():
-            return "openai"
-        if "gemini" in self.model.lower():
-            return "gemini"
-        if os.environ.get("OPENAI_API_KEY"):
-            return "openai"
         return "gemini"
 
     @staticmethod

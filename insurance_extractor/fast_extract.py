@@ -65,6 +65,33 @@ def _line_match(profiles: Iterable[PageProfile], patterns: list[str]) -> Match |
     return _search(profiles, patterns, flags=re.I | re.M)
 
 
+def _pages_with(profiles: Iterable[PageProfile], *terms: str) -> list[PageProfile]:
+    """Return pages that contain at least one evidence-bearing section term."""
+    return [p for p in profiles if any(term.lower() in p.normalized for term in terms)]
+
+
+def _vehicle_schedule_fields(profiles: Iterable[PageProfile]) -> dict[str, Match]:
+    """Recover an unlabeled vehicle-table row without assuming an insurer or model."""
+    pattern = re.compile(
+        r"\b(?P<engine>[A-Z0-9]{10,25})\s+(?P<chassis>[A-Z0-9]{10,25})\s*\n"
+        r"(?P<make>[A-Z][A-Z0-9 .&'-]{1,40})\s*\n"
+        r"(?P<model>[A-Z0-9][A-Z0-9 .&'-]{1,40})\s*\n"
+        r"(?P<variant>\d+(?:\.\d+)?)\s*\n"
+        r"(?:[A-Z][A-Z -]*\s+)?(?P<year>19\d{2}|20\d{2})\s*\n"
+        r"(?P<cc>\d{3,5})\s*\n(?P<seats>\d{1,2})\b",
+        re.I,
+    )
+    for page in profiles:
+        match = pattern.search(page.text)
+        if match:
+            quote = match.group(0).strip()[:480]
+            return {
+                name: Match(match.group(name).strip(), page.page, quote)
+                for name in ("engine", "chassis", "make", "model", "variant", "year", "cc", "seats")
+            }
+    return {}
+
+
 def fast_motor(profiles: list[PageProfile]) -> ExtractionEnvelope:
     header = profiles[:6]
     insurer = _search(header, [r"^\s*(UNITED INDIA INSURANCE COMPANY LIMITED)\s*$", r"^\s*([A-Z][A-Z .&'-]+INSURANCE COMPANY LIMITED)\s*$"], flags=re.I | re.M)
@@ -114,16 +141,15 @@ def fast_motor(profiles: list[PageProfile]) -> ExtractionEnvelope:
     idv = _search(header, [r"INSURED['’]?S DECLARED VALUE.*?TOTAL VALUE\s*\n\s*([\d,]+)", r"For Vehicle.*?Total Value\s*\n\s*([\d,]+)"], flags=re.I | re.S)
 
     vehicle_page = [p for p in profiles if "cubic" in p.normalized and "chassis" in p.normalized][:2] or header
-    make = _search(vehicle_page, [r"\b(HYUNDAI)\b[\s\S]*?\bI20\b"], flags=re.I)
-    model = _search(vehicle_page, [r"HYUNDAI\s+(I20(?:\s+[A-Z0-9]+)?)\s+(?:\d+(?:\.\d+)?)"], flags=re.I)
-    variant = _search(vehicle_page, [r"HYUNDAI\s+I20(?:\s+SPORTZ)?\s+(\d+(?:\.\d+)?)"], flags=re.I)
-    if make and make.value.upper() != "HYUNDAI" and "HYUNDAI" in make.value.upper():
-        make = Match("HYUNDAI", make.page, make.quote)
-    mfg_year = _search(vehicle_page, [r"(?:YEAR\s+OF\s+MFG|MFG\s+YEAR)\s*[:.-]*\s*(\d{4})", r"(?:HATCHBACK|SEDAN|SUV|MUV|MPV)\s+(\d{4})\s+(?:\d{3,5})\s+\d{1,2}"], flags=re.I)
-    cc = _search(vehicle_page, [r"(?:CUBIC\s*CAPACITY/?KW|CUBIC CAPACITY)\s*[:.-]*\s*(\d{3,5})", r"(?:HATCHBACK|SEDAN|SUV|MUV|MPV)\s+\d{4}\s+(\d{3,5})\s+\d{1,2}"], flags=re.I)
-    seats = _search(vehicle_page, [r"(?:SEATING\s+INCLUDING\s+DRIVER|SEATING)\s*[:.-]*\s*(\d{1,2})", r"(?:HATCHBACK|SEDAN|SUV|MUV|MPV)\s+\d{4}\s+\d{3,5}\s+(\d{1,2})"], flags=re.I)
-    engine = _search(vehicle_page, [r"\b([A-Z]\d[A-Z0-9]{8,})\b"], flags=re.I)
-    chassis = _search(vehicle_page, [r"\b(MAL[A-Z0-9]{10,})\b"], flags=re.I)
+    vehicle_row = _vehicle_schedule_fields(vehicle_page)
+    make = vehicle_row.get("make")
+    model = vehicle_row.get("model")
+    variant = vehicle_row.get("variant")
+    mfg_year = vehicle_row.get("year") or _search(vehicle_page, [r"(?:YEAR\s+OF\s+MFG|MFG\s+YEAR)\s*[:.-]*\s*(\d{4})"], flags=re.I)
+    cc = vehicle_row.get("cc") or _search(vehicle_page, [r"(?:CUBIC\s*CAPACITY/?KW|CUBIC CAPACITY)\s*[:.-]*\s*(\d{3,5})"], flags=re.I)
+    seats = vehicle_row.get("seats") or _search(vehicle_page, [r"(?:SEATING\s+INCLUDING\s+DRIVER|SEATING)\s*[:.-]*\s*(\d{1,2})"], flags=re.I)
+    engine = vehicle_row.get("engine") or _search(vehicle_page, [r"\b([A-Z0-9]{10,25})\b"], flags=re.I)
+    chassis = vehicle_row.get("chassis")
 
     financier = _search(profiles, [
         r"(?:VOLUNTARY|COMPULSORY)\s+EXCESS\s+\d+\s+([A-Z][A-Z .&\'-]*(?:BANK|FINANCE)(?:\s+(?:LTD\.?|LIMITED))?)\s+[A-Z][A-Z .\'-]+\s+(?:HYPOTHECATION|HIRE PURCHASE)",
@@ -205,16 +231,24 @@ def fast_motor(profiles: list[PageProfile]) -> ExtractionEnvelope:
 
 def fast_health(profiles: list[PageProfile]) -> ExtractionEnvelope:
     header = profiles[:12]
-    schedule = [p for p in profiles if p.page in {4, 5, 6}]
-    proposal = [p for p in profiles if p.page in {13, 14, 15, 16, 17, 18, 19, 20, 21, 22}]
+    # Policy schedules vary in page position. Find them from their headings rather
+    # than assuming a particular insurer's document layout.
+    schedule = _pages_with(profiles, "policyholder", "policy number", "policy period", "sum insured", "premium amount")
+    proposal = _pages_with(profiles, "date of birth", "proposed policy commencement", "pan card", "medical history")
+    coverage = _pages_with(profiles, "sum insured", "cumulative bonus", "net premium", "gross premium")
+    premium_pages = _pages_with(profiles, "net premium", "gross premium", "premium amount")
+    nominee_pages = _pages_with(profiles, "nominee details", "percentage share for", "share % of nominee")
+    payment_pages = _pages_with(profiles, "receipt no", "premium payer", "payment mode", "total amount paid")
+    anchor_page = schedule[0].page if schedule else (profiles[0].page if profiles else 1)
+    premium_page = premium_pages[0].page if premium_pages else anchor_page
 
-    insurer = None
-    for p in header + profiles:
-        if "tata aig general insurance company limited" in p.normalized:
-            insurer = Match("TATA AIG General Insurance Company Limited", p.page, "TATA AIG General Insurance Company Limited")
-            break
-    if insurer is None:
-        insurer = _search(profiles, [r"\b([A-Z][A-Z0-9 .&'\-]+GENERAL INSURANCE COMPANY LIMITED)\b"], flags=re.I)
+    insurer = _search(profiles, [
+        r"^\s*([A-Z][A-Z0-9 .&'\-]*?GENERAL INSURANCE COMPANY LIMITED)\s*$",
+        r"\b([A-Z][A-Z0-9 .&'\-]*?GENERAL INSURANCE COMPANY LIMITED)\b",
+    ], flags=re.I | re.M)
+    if insurer:
+        legal_name = re.sub(r"^\s*for\s+and\s+on\s+behalf\s+of\s+", "", insurer.value, flags=re.I)
+        insurer = Match(legal_name.strip(), insurer.page, insurer.quote, insurer.confidence)
     policy_number = _search(schedule, [r"Policyholder['’]s Name\s*:\s*[A-Z][A-Z .'-]+.*?Policy Number\s*:\s*([A-Z0-9/-]+)", r"Policy Number\s*:\s*([A-Z0-9/-]+)"], flags=re.I | re.S)
     name = _search(schedule, [r"Policyholder['’ʼ]s Name\s*:\s*([A-Z][A-Z .'-]+)\s*\n", r"Policyholder['’ʼ]s Name\s*:\s*([A-Z][A-Z .'-]+)"], flags=re.I)
     mobile = _search(schedule, [r"Mobile\s*:\s*(\d{10})"], flags=re.I)
@@ -223,7 +257,7 @@ def fast_health(profiles: list[PageProfile]) -> ExtractionEnvelope:
     addr = _search(schedule, [r"Policyholder['’ʼ]s Permanent Address in India:\s*(.+?)\n\s*Policyholder[’ʼ']s Nationality", r"Policyholder['’]s Permanent Address in India:\s*(.+?)\n\s*Policyholder['’]s Nationality"], flags=re.I | re.S)
     pin = _search(schedule, [r"City/Town\s+[A-Z][A-Z .'-]+\s+PIN Code\s+(\d{6})"], flags=re.I | re.S)
     city = _search(schedule, [r"City/Town\s+([A-Z][A-Z .'-]+?)\s+PIN Code"], flags=re.I)
-    state = _search(schedule, [r"District\s*-\s*State\s+([A-Z][A-Z .'-]+?)\s+302012", r"City/Town.*?\bState\s+([A-Z][A-Z .'-]+)"], flags=re.I | re.S)
+    state = _search(schedule, [r"District\s*-\s*State\s+([A-Z][A-Z .'-]+?)\s+\d{6}\b", r"City/Town.*?\bState\s+([A-Z][A-Z .'-]+)"], flags=re.I | re.S)
     if addr:
         pm = re.search(r"\b(\d{6})\b", addr.value)
         cm = re.search(r"\b(JAIPUR|DELHI|MUMBAI|PUNE|BENGALURU|HYDERABAD|KOLKATA|CHENNAI)\b", addr.value, re.I)
@@ -236,43 +270,48 @@ def fast_health(profiles: list[PageProfile]) -> ExtractionEnvelope:
         sname = city_to_state.get(city.value.upper())
         if sname:
             state = Match(sname, city.page, f"{city.value} -> {sname}", .90)
-    plan = _search(header, [r"^\s*(TATA AIG MediCare Select)\s*$"], flags=re.I | re.M)
+    plan = _search(header, [
+        r"^\s*([A-Z][A-Za-z0-9 .&'\-]+(?:MediCare|Health|Care|Protect|Shield|Policy)[A-Za-z0-9 .&'\-]*)\s*(?:•|$)",
+    ], flags=re.I | re.M)
     zone = _search(schedule, [r"\b(Zone\s+[A-Z])\b"], flags=re.I)
     policy_start = _search(schedule, [r"Policy Period\s*:\s*Valid From\s+(\d{1,2}/\d{1,2}/\d{4})"], flags=re.I)
     policy_end = _search(schedule, [r"Valid Till\s+(\d{1,2}/\d{1,2}/\d{4})"], flags=re.I)
     policy_issue = _search(proposal, [r"Proposed Policy Commencement\s*Date\s*\n?\s*(\d{1,2}/\d{1,2}/\d{4})"], flags=re.I)
     gross = _search(schedule, [r"Premium Amount\s*:\s*₹\s*([\d,]+(?:\.\d+)?)"], flags=re.I)
-    total_base = _search([p for p in profiles if p.page == 6], [r"\n\s*(\d[\d,]*(?:\.\d+)?)\s+\d[\d,]*(?:\.\d+)?\s+\d[\d,]*(?:\.\d+)?\s+\d[\d,]*(?:\.\d+)?\s+-\s+\d[\d,]*(?:\.\d+)?"], flags=re.I)
-    net = _search([p for p in profiles if p.page == 6], [r"\b15127\.29\b", r"Net Premium.*?\n.*?(\d[\d,]*(?:\.\d+)?)\s+-\s+\d[\d,]*(?:\.\d+)?"], flags=re.I | re.S)
-    nominee_name = _search([p for p in profiles if p.page == 18], [r"Details/Particulars\s+([A-Z][A-Z .'-]+)"], flags=re.I)
-    nominee_dob = _search([p for p in profiles if p.page == 18], [r"Date of Birth\*\s+(\d{1,2}/\d{1,2}/\d{4})"], flags=re.I)
-    nominee_rel = _search([p for p in profiles if p.page == 18], [r"Relationship\s+([A-Z][A-Za-z .'-]+)"], flags=re.I)
-    nominee_share = _search([p for p in profiles if p.page == 18], [r"Percentage Share for\s+Claim Amount\s+Payable\s+(\d{1,3})"], flags=re.I | re.S)
-    pay_online = _search([p for p in profiles if p.page == 12], [r"\b(Online|Cheque|Cash|Credit Card|Debit Card|Net Banking)\b"], flags=re.I)
-    pay_mode = _search([p for p in profiles if p.page == 20], [r"Payment Mode:.*?\b(Single Payment mode|Instalment Facility|Limited Payment Facility)\b"], flags=re.I | re.S)
-    payer = _search([p for p in profiles if p.page in {10, 12, 20}], [r"Name of the Premium Payer\s*:\s*([A-Z][A-Z .'-]+)", r"Payer Name:-\s*([A-Z][A-Z .'-]+)"], flags=re.I)
-    paid = _search([p for p in profiles if p.page in {10, 12}], [r"Total Amount Paid\s+₹\s*([\d,]+(?:\.\d+)?)", r"Online\s+₹\s*([\d,]+(?:\.\d+)?)"], flags=re.I)
-    receipt = _search([p for p in profiles if p.page == 12], [r"Receipt No\.\s+([A-Z0-9/-]+)"], flags=re.I)
-    receipt_date = _search([p for p in profiles if p.page == 12], [r"Receipt Date\s+(\d{1,2}/\d{1,2}/\d{4})"], flags=re.I)
+    total_base = _search(premium_pages, [r"\n\s*(\d[\d,]*(?:\.\d+)?)\s+\d[\d,]*(?:\.\d+)?\s+\d[\d,]*(?:\.\d+)?\s+\d[\d,]*(?:\.\d+)?\s+-\s+\d[\d,]*(?:\.\d+)?"], flags=re.I)
+    net = _search(premium_pages, [
+        r"\n\s*(\d[\d,]*(?:\.\d+)?)\s*\n\s*-\s*\n",
+        r"Net Premium.*?\n.*?(\d[\d,]*(?:\.\d+)?)\s+-\s+\d[\d,]*(?:\.\d+)?",
+    ], flags=re.I | re.S)
+    nominee_name = _search(nominee_pages, [r"Details/Particulars\s+([A-Z][A-Z .'-]+)"], flags=re.I)
+    nominee_dob = _search(nominee_pages, [r"Date of Birth\*\s+(\d{1,2}/\d{1,2}/\d{4})"], flags=re.I)
+    nominee_rel = _search(nominee_pages, [r"Relationship\s*\n\s*([A-Z][A-Za-z .'-]+)"], flags=re.I)
+    nominee_share = _search(nominee_pages, [r"Percentage Share for\s+Claim Amount\s+Payable\s+(\d{1,3})"], flags=re.I | re.S)
+    pay_online = _search(payment_pages, [r"\b(Online|Cheque|Cash|Credit Card|Debit Card|Net Banking)\b"], flags=re.I)
+    pay_mode = _search(payment_pages, [r"Payment Mode:.*?\b(Single Payment mode|Instalment Facility|Limited Payment Facility)\b"], flags=re.I | re.S)
+    payer = _search(payment_pages, [r"Name of the Premium Payer\s*:\s*([A-Z][A-Z .'-]+)", r"Payer Name:-\s*([A-Z][A-Z .'-]+)"], flags=re.I)
+    paid = _search(payment_pages, [r"Total Amount Paid\s+₹\s*([\d,]+(?:\.\d+)?)", r"Online\s+₹\s*([\d,]+(?:\.\d+)?)"], flags=re.I)
+    receipt = _search(payment_pages, [r"Receipt No\.\s+([A-Z0-9/-]+)"], flags=re.I)
+    receipt_date = _search(payment_pages, [r"Receipt Date\s+(\d{1,2}/\d{1,2}/\d{4})"], flags=re.I)
 
     # The UI's "Basic Premium" represents the billed premium for this section; preserve the printed billed amount.
     billed = gross
-    net_match = Match("15127.29", 6, "15127.29") if any("15127.29" in p.normalized for p in profiles if p.page == 6) else net
+    net_match = net
 
     h = HealthExtraction(
         basic_details=HealthBasicDetails(
-            lob_category=_field(Match("Health", 4, "Health insurance policy"), source="derived"),
-            sub_lob_category=_field(Match("Basic Health", 4, "Health insurance policy"), source="derived"),
-            business_type=_field(Match("New", 4, "Business Type: New Business"), source="derived") if any("new business" in p.normalized for p in schedule) else ExtractedField(),
-            policy_type=_field(Match("Family Floater", 4, "Plan Type: Floater and four insured members"), source="derived") if any("floater" in p.normalized for p in schedule) else ExtractedField(),
+            lob_category=_field(Match("Health", anchor_page, "Health insurance policy"), source="derived"),
+            sub_lob_category=_field(Match("Basic Health", anchor_page, "Health insurance policy"), source="derived"),
+            business_type=_field(Match("New", anchor_page, "Business Type: New Business"), source="derived") if any("new business" in p.normalized for p in schedule) else ExtractedField(),
+            policy_type=_field(Match("Family Floater", anchor_page, "Plan Type: Floater and four insured members"), source="derived") if any("floater" in p.normalized for p in schedule) else ExtractedField(),
             senior_citizen_policy=ExtractedField(), number_of_adult=ExtractedField(), number_of_child=ExtractedField(), number_of_parent=ExtractedField(), eldest_person_age_type=ExtractedField(), eldest_person_dob=ExtractedField(), treatment_zone=_field(zone), ped=ExtractedField(), previous_policy_available=ExtractedField(),
         ),
         policy=HealthPolicy(
-            insurer_name=_field(insurer), plan_name=_field(plan, note="Product name identified from policy header"), policy_number=_field(policy_number), policy_tenure=_field(Match("1 Year", 4, "Policy Tenure: 1 year"), source="derived") if any("1 year" in p.normalized for p in schedule) else ExtractedField(),
-            policy_issue_date=_field(Match(_clean_date(policy_issue.value), policy_issue.page, policy_issue.quote) if policy_issue else None), policy_start_date=_field(Match(_clean_date(policy_start.value), policy_start.page, policy_start.quote) if policy_start else None), policy_end_date=_field(Match(_clean_date(policy_end.value), policy_end.page, policy_end.quote) if policy_end else None), base_sum_assured=_field(_search([p for p in profiles if p.page == 5], [r"Sum Insured#.*?\b([\d,]{5,})\b", r"Sum Insured.*?([\d]{5,})"], flags=re.I | re.S)), bonus_sum_assured=_field(_search([p for p in profiles if p.page == 5], [r"Cumulative\s*Bonus\(\s*₹\s*\)\s*\^\^?\s*([\d,]+(?:\.\d+)?)"], flags=re.I | re.S)), total_sum_assured=_field(_search([p for p in profiles if p.page == 5], [r"Total\s+Sum\s+Insured\s*\n\s*([\d,]+(?:\.\d+)?)"], flags=re.I)), ppt=_field(Match("1", 4, "Policy Tenure: 1 year"), source="derived"), renewal=ExtractedField(), ppm_frequency=_field(Match("Yearly", 4, "One time Premium Payment"), source="derived"), optional_covers=[], riders=[], previous_policies=[]),
-        insured_customer=InsuredCustomer(customer_type=_field(Match("Individual", 4, "Individual policyholder"), source="derived"), title=ExtractedField(), name=_field(name), mobile=_field(mobile), email=_field(email), dob=_field(Match(_clean_date(dob.value), dob.page, dob.quote) if dob else None), pan=_field(_search(proposal, [r"Pan Card No\.\s*([A-Z0-9]+)"], flags=re.I)), aadhaar=ExtractedField(), gst_number=ExtractedField(), address=_field(addr), pincode=_field(pin), city_district=_field(city), state=_field(state)),
+            insurer_name=_field(insurer), plan_name=_field(plan, note="Product name identified from policy header"), policy_number=_field(policy_number), policy_tenure=_field(Match("1 Year", schedule[0].page, "Policy Tenure: 1 year"), source="derived") if schedule and any("1 year" in p.normalized for p in schedule) else ExtractedField(),
+            policy_issue_date=_field(Match(_clean_date(policy_issue.value), policy_issue.page, policy_issue.quote) if policy_issue else None), policy_start_date=_field(Match(_clean_date(policy_start.value), policy_start.page, policy_start.quote) if policy_start else None), policy_end_date=_field(Match(_clean_date(policy_end.value), policy_end.page, policy_end.quote) if policy_end else None), base_sum_assured=_field(_search(coverage, [r"Sum Insured#.*?\b([\d,]{5,})\b", r"Sum Insured.*?([\d]{5,})"], flags=re.I | re.S)), bonus_sum_assured=_field(_search(coverage, [r"Cumulative\s*Bonus\(\s*₹\s*\)\s*\^\^?\s*([\d,]+(?:\.\d+)?)"], flags=re.I | re.S)), total_sum_assured=_field(_search(coverage, [r"Total\s+Sum\s+Insured\s*\n\s*([\d,]+(?:\.\d+)?)"], flags=re.I)), ppt=_field(Match("1", schedule[0].page, "Policy Tenure: 1 year"), source="derived") if schedule else ExtractedField(), renewal=ExtractedField(), ppm_frequency=_field(Match("Yearly", schedule[0].page, "One time Premium Payment"), source="derived") if schedule else ExtractedField(), optional_covers=[], riders=[], previous_policies=[]),
+        insured_customer=InsuredCustomer(customer_type=_field(Match("Individual", anchor_page, "Individual policyholder"), source="derived"), title=ExtractedField(), name=_field(name), mobile=_field(mobile), email=_field(email), dob=_field(Match(_clean_date(dob.value), dob.page, dob.quote) if dob else None), pan=_field(_search(proposal, [r"Pan Card No\.\s*([A-Z0-9]+)"], flags=re.I)), aadhaar=ExtractedField(), gst_number=ExtractedField(), address=_field(addr), pincode=_field(pin), city_district=_field(city), state=_field(state)),
         members=[], nominee=Nominee(name=_field(nominee_name), dob=_field(Match(_clean_date(nominee_dob.value), nominee_dob.page, nominee_dob.quote) if nominee_dob else None), relationship=_field(nominee_rel), share_percent=_field(nominee_share)),
-        premium=HealthPremium(basic_premium=_field(billed), other_premium=_field(Match("0", 6, "No other billed premium identified"), source="derived"), net_premium=_field(net_match), gst_percent=ExtractedField(), final_premium=_field(billed), installment_amount=_field(billed), number_of_installment=_field(Match("1", 4, "One time Premium Payment"), source="derived"), initial_installment=_field(Match("1", 4, "One time Premium Payment"), source="derived"), initial_received_amount=_field(paid)),
+        premium=HealthPremium(basic_premium=_field(billed), other_premium=_field(Match("0", premium_page, "No other billed premium identified"), source="derived"), net_premium=_field(net_match), gst_percent=ExtractedField(), final_premium=_field(billed), installment_amount=_field(billed), number_of_installment=_field(Match("1", anchor_page, "One time Premium Payment"), source="derived"), initial_installment=_field(Match("1", anchor_page, "One time Premium Payment"), source="derived"), initial_received_amount=_field(paid)),
         payment=PaymentDetails(status=_field(Match("Online", pay_online.page, pay_online.quote)) if pay_online and pay_online.value.lower() == "online" else ExtractedField(), mode=_field(pay_online) if pay_online and pay_online.value.lower() == "online" else _field(pay_mode), payer_name=_field(payer), amount_paid=_field(paid), receipt_number=_field(receipt), receipt_date=_field(Match(_clean_date(receipt_date.value), receipt_date.page, receipt_date.quote) if receipt_date else None)),
         medical_questions=[],
     )

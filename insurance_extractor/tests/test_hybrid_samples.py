@@ -1,11 +1,13 @@
+from __future__ import annotations
+
 import os
 from pathlib import Path
 import pytest
 
-from insurance_extractor.fast_extract import fast_health, fast_motor
+from insurance_extractor.fast_extract import _vehicle_schedule_fields, fast_health, fast_motor
 from insurance_extractor.normalize import normalize_extraction
 from insurance_extractor.pdf import extract_pages
-from insurance_extractor.preprocess import page_profiles
+from insurance_extractor.preprocess import PageProfile, normalize_for_match, page_profiles
 from insurance_extractor.routing import build_targeted_context, select_pages, visual_pages_for_document
 from insurance_extractor.vision import render_pages_as_data_urls
 
@@ -54,6 +56,30 @@ def test_motor_deterministic_sample():
     assert addon["Zero Depreciation"] == "4467.40"
     assert addon["Engine Protector"] == "1120.00"
     assert addon["Key Replacement"] == "150.00"
+
+
+def test_vehicle_schedule_fields_is_not_tied_to_a_make_or_chassis_prefix():
+    text = """WVWZZZ1TZRW000001 MA1AB2CD3E4F56789
+VOLKSWAGEN
+TAIGUN GT
+1.5
+SUV 2024
+1498
+5"""
+    profile = PageProfile(1, text, normalize_for_match(text), normalize_for_match(text), False, 1, 0)
+
+    fields = _vehicle_schedule_fields([profile])
+
+    assert {name: match.value for name, match in fields.items()} == {
+        "engine": "WVWZZZ1TZRW000001",
+        "chassis": "MA1AB2CD3E4F56789",
+        "make": "VOLKSWAGEN",
+        "model": "TAIGUN GT",
+        "variant": "1.5",
+        "year": "2024",
+        "cc": "1498",
+        "seats": "5",
+    }
 
 
 def test_health_fast_scalar_sample():
