@@ -63,8 +63,8 @@ class InsuranceExtractorProvider {
 
   _runExtractor(pdfPath) {
     return new Promise((resolve, reject) => {
-      if (!process.env.GEMINI_API_KEY) {
-        reject(new Error('Gemini extraction is required, but GEMINI_API_KEY is not configured on the backend'));
+      if (!process.env.GEMINI_API_KEY && !process.env.GROQ_API_KEY) {
+        reject(new Error('AI extraction requires GEMINI_API_KEY or GROQ_API_KEY on the backend'));
         return;
       }
       const backendRoot = path.resolve(__dirname, '../../..');

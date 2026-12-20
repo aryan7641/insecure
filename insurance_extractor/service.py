@@ -92,6 +92,7 @@ def _extract_sync(pdf_path: str, model: str | None = None) -> ExtractionResponse
 
     llm_called = False
     llm_fields_filled = 0
+    llm_provider: str | None = None
     pages_sent = 0
     visual_pages_sent = 0
     model_chars = 0
@@ -116,6 +117,7 @@ def _extract_sync(pdf_path: str, model: str | None = None) -> ExtractionResponse
         )
         llm_ms = (time.perf_counter() - t0) * 1000
         llm_called = True
+        llm_provider = llm.last_provider
         before = _field_count(result)
         if doc_type == "motor":
             apply_motor_patch(result, patch)
@@ -153,6 +155,7 @@ def _extract_sync(pdf_path: str, model: str | None = None) -> ExtractionResponse
             model_input_chars=model_chars,
             deterministic_path=not llm_called,
             llm_called=llm_called,
+            llm_provider=llm_provider,
             deterministic_fields_filled=deterministic_count,
             llm_fields_filled=llm_fields_filled,
             cache_hit=False,

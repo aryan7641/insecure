@@ -67,7 +67,7 @@ const extractPolicyPdf = async (agencyId, file, user, requestedSubtype = null) =
     // Never silently return a legacy/native-only result when Gemini fails.
     const isV3Enabled = process.env.INSURANCE_EXTRACTOR_V3_ENABLED !== 'false';
     if (!isV3Enabled) {
-      throw new AppError('Gemini extraction is required but the V3 extractor is disabled. Enable INSURANCE_EXTRACTOR_V3_ENABLED and retry.', 503);
+      throw new AppError('AI extraction is required but the V3 extractor is disabled. Enable INSURANCE_EXTRACTOR_V3_ENABLED and retry.', 503);
     }
     try {
       const extractorProvider = getInsuranceExtractorProvider();
@@ -75,7 +75,7 @@ const extractPolicyPdf = async (agencyId, file, user, requestedSubtype = null) =
       if (!extractionResult) {
         throw new Error('V3 extractor returned an empty result');
       }
-      console.log('[OCR Service] Gemini-reviewed V3 extraction succeeded. Classification:',
+      console.log('[OCR Service] V3 AI-reviewed extraction succeeded. Classification:',
         extractionResult.classification?.effectiveType, '/', extractionResult.classification?.effectiveSubtype,
         '| Customer:', extractionResult.customer?.name?.value || '(not found)',
         '| Policy:', extractionResult.policy?.policyNumber?.value || '(not found)');
@@ -83,8 +83,8 @@ const extractPolicyPdf = async (agencyId, file, user, requestedSubtype = null) =
       extractionJob.status = 'extracted';
       await extractionJob.save();
     } catch (extErr) {
-      console.error('[OCR Service] Required Gemini extraction failed:', extErr.message);
-      throw new AppError(`Gemini extraction failed: ${extErr.message}`, 503);
+      console.error('[OCR Service] Required AI extraction failed:', extErr.message);
+      throw new AppError(`Gemini extraction with Groq fallback failed: ${extErr.message}`, 503);
     }
 
     // Kept as a defensive guard only. Required Gemini extraction above always

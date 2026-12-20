@@ -265,6 +265,7 @@ class PipelineMetrics(BaseModel):
     model_input_chars: int = 0
     deterministic_path: bool
     llm_called: bool
+    llm_provider: Optional[str] = None
     deterministic_fields_filled: int = 0
     llm_fields_filled: int = 0
     cache_hit: bool = False

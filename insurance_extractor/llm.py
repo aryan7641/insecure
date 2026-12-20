@@ -17,7 +17,7 @@ class LLMExtractionError(RuntimeError):
 
 
 class CompactLLMExtractor:
-    """Single-call semantic extractor supporting OpenAI and Google Gemini models.
+    """Semantic extractor with Gemini primary and Groq fallback.
 
     The hot path intentionally keeps one remote call at most. Text is routed to only
     relevant pages, and visual pages are rendered only when checkbox/table state cannot
@@ -28,6 +28,7 @@ class CompactLLMExtractor:
         self.model = model or os.environ.get("EXTRACTION_MODEL") or "gemini-3.5-flash-lite"
         self.timeout = float(os.environ.get("EXTRACTION_TIMEOUT_SECONDS", "25"))
         self._provider = self._detect_provider()
+        self.last_provider: str | None = None
 
     def _detect_provider(self) -> str:
         # An explicitly selected model must determine its provider. Otherwise, an
@@ -218,6 +219,52 @@ Health rules:
         raw_json = re.sub(r"\s*```$", "", raw_json.strip())
         return schema.model_validate_json(raw_json)
 
+    def _extract_groq(self, doc_type: str, context: str, requested_fields: list[str], images: dict[int, str] | None = None):
+        """Run the text-only fallback through Groq's OpenAI-compatible chat API."""
+        api_key = os.environ.get("GROQ_API_KEY")
+        if not api_key:
+            raise LLMExtractionError("GROQ_API_KEY environment variable is not set")
+
+        from groq import Groq
+
+        schema = self._schema(doc_type)
+        schema_json = json.dumps(schema.model_json_schema())
+        system_instruction = self._system_prompt(doc_type) + (
+            "\n\nYou must return ONLY a JSON object strictly conforming to this JSON Schema:\n"
+            + schema_json
+        )
+        request_text = (
+            f"POLICY_LOB={doc_type}\n"
+            f"REQUESTED_FIELDS={', '.join(requested_fields) if requested_fields else 'complex/unresolved fields'}\n"
+            "Return only valid JSON adhering to the schema. Fill supported fields and leave unsupported values null/empty. "
+            "This Groq fallback receives native PDF text only; do not infer visual checkbox state without text evidence.\n\n"
+            f"DOCUMENT_DATA_BEGIN\n{context}\nDOCUMENT_DATA_END"
+        )
+        try:
+            completion = Groq(api_key=api_key, timeout=self.timeout).chat.completions.create(
+                model=os.environ.get("GROQ_EXTRACTION_MODEL", "openai/gpt-oss-20b"),
+                messages=[
+                    {"role": "system", "content": system_instruction},
+                    {"role": "user", "content": request_text},
+                ],
+                response_format={"type": "json_object"},
+                temperature=0,
+                max_completion_tokens=2048,
+                top_p=1,
+                reasoning_effort="medium",
+                stream=False,
+            )
+            raw_json = completion.choices[0].message.content
+            if not raw_json:
+                raise LLMExtractionError("Groq returned an empty completion")
+            raw_json = re.sub(r"^```json\s*", "", raw_json.strip())
+            raw_json = re.sub(r"\s*```$", "", raw_json.strip())
+            return schema.model_validate_json(raw_json)
+        except LLMExtractionError:
+            raise
+        except Exception as exc:
+            raise LLMExtractionError(f"Groq extraction failed: {exc}") from exc
+
     def extract(
         self,
         doc_type: str,
@@ -225,25 +272,43 @@ Health rules:
         requested_fields: list[str],
         images: dict[int, str] | None = None,
     ):
-        schema = self._schema(doc_type)
+        errors: list[str] = []
         try:
             if self._provider == "openai":
-                return self._extract_openai(doc_type, context, requested_fields, images)
-            else:
-                return self._extract_gemini(doc_type, context, requested_fields, images)
+                result = self._extract_openai(doc_type, context, requested_fields, images)
+                self.last_provider = "openai"
+                return result
+            result = self._extract_gemini(doc_type, context, requested_fields, images)
+            self.last_provider = "gemini"
+            return result
         except Exception as exc:
-            # Fallback to alternative provider if available
+            errors.append(str(exc))
+            # Gemini is primary. Groq is the first fallback, including when a
+            # Gemini credential/model is unavailable or its request fails.
+            if self._provider == "gemini" and os.environ.get("GROQ_API_KEY"):
+                try:
+                    result = self._extract_groq(doc_type, context, requested_fields, images)
+                    self.last_provider = "groq"
+                    return result
+                except Exception as groq_exc:
+                    errors.append(str(groq_exc))
+            # Preserve the existing generic OpenAI capability for direct Python
+            # callers, but keep it after Groq for the deployed Gemini pipeline.
             if self._provider == "openai" and os.environ.get("GEMINI_API_KEY"):
                 try:
-                    return self._extract_gemini(doc_type, context, requested_fields, images)
-                except Exception:
-                    pass
+                    result = self._extract_gemini(doc_type, context, requested_fields, images)
+                    self.last_provider = "gemini"
+                    return result
+                except Exception as gemini_exc:
+                    errors.append(str(gemini_exc))
             elif self._provider == "gemini" and os.environ.get("OPENAI_API_KEY"):
                 try:
-                    return self._extract_openai(doc_type, context, requested_fields, images)
-                except Exception:
-                    pass
-            raise LLMExtractionError(f"LLM extraction failed on model {self.model}: {exc}") from exc
+                    result = self._extract_openai(doc_type, context, requested_fields, images)
+                    self.last_provider = "openai"
+                    return result
+                except Exception as openai_exc:
+                    errors.append(str(openai_exc))
+            raise LLMExtractionError(f"LLM extraction failed on model {self.model}: {' | '.join(errors)}") from exc
 
     async def extract_async(
         self,
