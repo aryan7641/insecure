@@ -11,7 +11,12 @@ class InsuranceExtractorProvider {
         ? 'python'
         : (fs.existsSync('/app/docling-env/bin/python3') ? '/app/docling-env/bin/python3' : 'python3')
     );
-    this.extractionModel = process.env.EXTRACTION_MODEL || 'gemini-3.5-flash-lite';
+    // The V3 policy pipeline is intentionally Gemini-only. A non-Gemini model
+    // here would make the UI claim a Gemini review that did not happen.
+    this.extractionModel = process.env.GEMINI_EXTRACTION_MODEL || process.env.EXTRACTION_MODEL || 'gemini-3.5-flash-lite';
+    if (!this.extractionModel.toLowerCase().includes('gemini')) {
+      throw new Error('GEMINI_EXTRACTION_MODEL must name a Gemini model');
+    }
     this.isEnabled = process.env.INSURANCE_EXTRACTOR_V3_ENABLED !== 'false';
   }
 
@@ -58,6 +63,10 @@ class InsuranceExtractorProvider {
 
   _runExtractor(pdfPath) {
     return new Promise((resolve, reject) => {
+      if (!process.env.GEMINI_API_KEY) {
+        reject(new Error('Gemini extraction is required, but GEMINI_API_KEY is not configured on the backend'));
+        return;
+      }
       const backendRoot = path.resolve(__dirname, '../../..');
       const args = [
         '-m',
@@ -187,6 +196,30 @@ class InsuranceExtractorProvider {
     const nom = resObj.nominee || {};
     const pay = resObj.payment || {};
 
+    const selectedAddOn = (...names) => {
+      const addOn = (pol.add_ons || []).find((item) => {
+        const label = String(item?.name || '').toLowerCase();
+        return item?.selected && names.some((name) => label.includes(name));
+      });
+      return addOn ? this._field({ value: true, raw_value: true, source: 'document', confidence: 0.95 }) : this._field(null);
+    };
+    const motorPolicyType = () => {
+      const raw = String(pol.policy_type?.value || '').toLowerCase();
+      if (raw.includes('own damage') || raw.includes('od only') || raw.includes('standalone')) return 'own_damage';
+      if (raw.includes('third party')) return 'third_party';
+      if (raw.includes('bundled')) return 'bundled';
+      if (raw.includes('comprehensive') || raw.includes('package')) return 'comprehensive';
+      return pol.policy_type?.value || 'comprehensive';
+    };
+    const motorBusinessType = () => {
+      const raw = String(pol.business_type?.value || '').toLowerCase();
+      if (raw.includes('renew') || raw.includes('rollover')) return 'renewal';
+      if (raw.includes('break')) return 'break_in';
+      if (raw.includes('endorse')) return 'endorsement';
+      if (raw.includes('new')) return 'new';
+      return pol.active_tp_policy_number?.value ? 'renewal' : 'new';
+    };
+
     const detectedInsurerVal = pol.insurer_name?.value || (isHealth ? 'TATA AIG General Insurance Company Limited' : 'United India Insurance Company Limited');
 
     // Deterministic Title-to-Gender derivation
@@ -238,10 +271,12 @@ class InsuranceExtractorProvider {
       insurer_name: this._field(pol.insurer_name, detectedInsurerVal),
       policyNumber: this._field(pol.policy_number, ''),
       policy_number: this._field(pol.policy_number, ''),
-      policyType: this._field(pol.policy_type, isHealth ? 'Family Floater' : 'Package Policy'),
-      policy_type: this._field(pol.policy_type, isHealth ? 'Family Floater' : 'Package Policy'),
-      productName: this._field(pol.plan_name || pol.insurer_name, ''),
-      planName: this._field(pol.plan_name || pol.insurer_name, ''),
+      policyType: isHealth ? this._field(pol.policy_type, 'Family Floater') : this._field({ value: motorPolicyType(), source: pol.policy_type?.source || 'derived', confidence: pol.policy_type?.confidence || 0.95 }),
+      policy_type: isHealth ? this._field(pol.policy_type, 'Family Floater') : this._field({ value: motorPolicyType(), source: pol.policy_type?.source || 'derived', confidence: pol.policy_type?.confidence || 0.95 }),
+      businessType: isHealth ? this._field(bas.business_type, 'new') : this._field({ value: motorBusinessType(), source: pol.business_type?.source || 'derived', confidence: pol.business_type?.confidence || 0.95 }),
+      business_type: isHealth ? this._field(bas.business_type, 'new') : this._field({ value: motorBusinessType(), source: pol.business_type?.source || 'derived', confidence: pol.business_type?.confidence || 0.95 }),
+      productName: this._field(pol.plan_name || (!isHealth ? pol.policy_type : null), ''),
+      planName: this._field(pol.plan_name || (!isHealth ? pol.policy_type : null), ''),
       issueDate: this._dateField(pol.policy_issue_date, ''),
       policy_issue_date: this._dateField(pol.policy_issue_date, ''),
       startDate: this._dateField(pol.policy_start_date, ''),
@@ -301,7 +336,7 @@ class InsuranceExtractorProvider {
       idv: this._field(pol.idv_sum_assured, ''),
       ncb: this._field(pol.current_ncb, '0'),
       ownDamagePremium: this._field(prem.od_premium, ''),
-      thirdPartyPremium: this._field(pol.active_tp_policy_number ? pol.active_tp_policy_number : null, ''),
+      thirdPartyPremium: this._field(null, ''),
       activeTpInsurerName: this._field(pol.active_tp_insurer_name, ''),
       activeTpPolicyNumber: this._field(pol.active_tp_policy_number, ''),
       activeTpPolicyStartDate: this._dateField(pol.active_tp_policy_start_date, ''),
@@ -309,7 +344,17 @@ class InsuranceExtractorProvider {
       financierName: this._field(veh.financier || pol.financed_by, ''),
       financed: this._field(veh.financed, 'No'),
       previousPolicyAvailable: this._field(veh.previous_policy_available, 'No'),
-      addons: pol.add_ons || []
+      addons: pol.add_ons || [],
+      zeroDepreciation: selectedAddOn('zero depreciation', 'nil depreciation'),
+      engineProtection: selectedAddOn('engine protector', 'engine and gearbox'),
+      roadsideAssistance: selectedAddOn('road side assistance', 'roadside assistance', 'rsa'),
+      consumables: selectedAddOn('consumables'),
+      returnToInvoice: selectedAddOn('return to invoice'),
+      ncbProtector: selectedAddOn('ncb protector'),
+      tyreProtector: selectedAddOn('tyre protector'),
+      keyReplacement: selectedAddOn('key replacement', 'loss of key'),
+      personalBelongings: selectedAddOn('personal belongings'),
+      personalAccidentCover: selectedAddOn('personal accident')
     } : undefined;
 
     // Format insured members cleanly for UI list rendering

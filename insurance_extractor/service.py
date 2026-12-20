@@ -86,7 +86,7 @@ def _extract_sync(pdf_path: str, model: str | None = None) -> ExtractionResponse
     doc_type, doc_conf = classify_document(profiles)
     result = fast_motor(profiles) if doc_type == "motor" else fast_health(profiles)
     result.document_type_confidence = doc_conf
-    result.global_notes.append("Hybrid extractor: deterministic candidate extraction first; LLM is used only for unresolved/complex content.")
+    result.global_notes.append("Hybrid extractor: deterministic candidate extraction first; Gemini performs a required structured review on every document.")
     routing_ms = (time.perf_counter() - t0) * 1000
     deterministic_count = _field_count(result)
 

@@ -45,6 +45,7 @@ class CompactMotorOutput(BaseModel):
     chassis_no: Optional[str] = None
     financier: Optional[str] = None
     policy_type: Optional[str] = None
+    business_type: Optional[str] = None
     policy_number: Optional[str] = None
     policy_issue_date: Optional[str] = None
     policy_start_date: Optional[str] = None

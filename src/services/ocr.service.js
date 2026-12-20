@@ -14,7 +14,7 @@ const duplicateDetectionService = require('./duplicateDetection.service');
 const commissionService = require('./commission.service');
 const activityService = require('./activity.service');
 const auditLogService = require('./auditLog.service');
-const { NotFoundError, ConflictError, ValidationError } = require('../utils/apiError');
+const { AppError, NotFoundError, ConflictError, ValidationError } = require('../utils/apiError');
 const { OCR_STATUSES, ACTIVITY_TYPES, DOCUMENT_CATEGORIES, FOLLOW_UP_TYPES, FOLLOW_UP_STATUSES, RENEWAL_INTERVALS } = require('../utils/constants');
 
 /**
@@ -63,30 +63,32 @@ const extractPolicyPdf = async (agencyId, file, user, requestedSubtype = null) =
   try {
     let extractionResult = null;
 
-    // 4. Primary Extraction: Try V3 Hybrid Insurance Extractor (Controlled by feature flag INSURANCE_EXTRACTOR_V3_ENABLED)
+    // 4. Required extraction path: native PDF text followed by Gemini review.
+    // Never silently return a legacy/native-only result when Gemini fails.
     const isV3Enabled = process.env.INSURANCE_EXTRACTOR_V3_ENABLED !== 'false';
-    if (isV3Enabled) {
-      try {
-        const extractorProvider = getInsuranceExtractorProvider();
-        extractionResult = await extractorProvider.extractPolicy(file.buffer, file.originalname, requestedSubtype);
-        if (extractionResult) {
-          console.log('[OCR Service] V3 Insurance Extractor succeeded. Classification:', 
-            extractionResult.classification?.effectiveType, '/', extractionResult.classification?.effectiveSubtype,
-            '| Customer:', extractionResult.customer?.name?.value || '(not found)',
-            '| Policy:', extractionResult.policy?.policyNumber?.value || '(not found)');
-          extractionJob.rawText = JSON.stringify(extractionResult.rawExtraction || {}).slice(0, 10000);
-          extractionJob.status = 'extracted';
-          await extractionJob.save();
-        } else {
-          console.warn('[OCR Service] V3 Insurance Extractor returned null/empty result');
-        }
-      } catch (extErr) {
-        console.warn('[OCR Service] V3 Insurance Extractor failed, falling back to legacy Docling parser:', extErr.message);
-        console.warn('[OCR Service] Extractor error stack:', extErr.stack);
+    if (!isV3Enabled) {
+      throw new AppError('Gemini extraction is required but the V3 extractor is disabled. Enable INSURANCE_EXTRACTOR_V3_ENABLED and retry.', 503);
+    }
+    try {
+      const extractorProvider = getInsuranceExtractorProvider();
+      extractionResult = await extractorProvider.extractPolicy(file.buffer, file.originalname, requestedSubtype);
+      if (!extractionResult) {
+        throw new Error('V3 extractor returned an empty result');
       }
+      console.log('[OCR Service] Gemini-reviewed V3 extraction succeeded. Classification:',
+        extractionResult.classification?.effectiveType, '/', extractionResult.classification?.effectiveSubtype,
+        '| Customer:', extractionResult.customer?.name?.value || '(not found)',
+        '| Policy:', extractionResult.policy?.policyNumber?.value || '(not found)');
+      extractionJob.rawText = JSON.stringify(extractionResult.rawExtraction || {}).slice(0, 10000);
+      extractionJob.status = 'extracted';
+      await extractionJob.save();
+    } catch (extErr) {
+      console.error('[OCR Service] Required Gemini extraction failed:', extErr.message);
+      throw new AppError(`Gemini extraction failed: ${extErr.message}`, 503);
     }
 
-    // 5. Fallback: Docling Structured Document Extraction (Text + Tables + Structure)
+    // Kept as a defensive guard only. Required Gemini extraction above always
+    // returns a result or throws, so a native-only review can never be shown.
     if (!extractionResult) {
       const doclingProvider = getDoclingProvider();
       const doclingResult = await doclingProvider.extractStructuredDocument(file.buffer, file.originalname);

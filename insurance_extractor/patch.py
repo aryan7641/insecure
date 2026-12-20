@@ -7,7 +7,7 @@ from .models import Evidence, ExtractedField, ExtractionEnvelope, HealthMember, 
 from .preprocess import PageProfile, normalize_for_match
 
 DERIVED_PATHS = {
-    "motor.vehicle.type_of_vehicle", "motor.vehicle.vehicle_category", "motor.policy.policy_type",
+    "motor.vehicle.type_of_vehicle", "motor.vehicle.vehicle_category", "motor.policy.policy_type", "motor.policy.business_type",
     "motor.insured_customer.customer_type", "motor.insured_customer.title",
     "health.basic_details.lob_category", "health.basic_details.sub_lob_category",
     "health.basic_details.business_type", "health.basic_details.policy_type",
@@ -34,7 +34,7 @@ MOTOR_PATH_MAP = {
     "vehicle_category": "motor.vehicle.vehicle_category", "type_of_vehicle": "motor.vehicle.type_of_vehicle", "registration_no": "motor.vehicle.registration_no",
     "cubic_capacity": "motor.vehicle.cubic_capacity", "seats_including_driver": "motor.vehicle.seats_including_driver", "mfg_month": "motor.vehicle.mfg_month",
     "mfg_year": "motor.vehicle.mfg_year", "engine_no": "motor.vehicle.engine_no", "chassis_no": "motor.vehicle.chassis_no", "financier": "motor.vehicle.financier",
-    "policy_type": "motor.policy.policy_type", "policy_number": "motor.policy.policy_number", "policy_issue_date": "motor.policy.policy_issue_date",
+    "policy_type": "motor.policy.policy_type", "business_type": "motor.policy.business_type", "policy_number": "motor.policy.policy_number", "policy_issue_date": "motor.policy.policy_issue_date",
     "policy_start_date": "motor.policy.policy_start_date", "policy_end_date": "motor.policy.policy_end_date", "idv_sum_assured": "motor.policy.idv_sum_assured",
     "current_ncb": "motor.policy.current_ncb", "active_tp_insurer_name": "motor.policy.active_tp_insurer_name", "active_tp_policy_number": "motor.policy.active_tp_policy_number",
     "active_tp_policy_start_date": "motor.policy.active_tp_policy_start_date", "active_tp_policy_end_date": "motor.policy.active_tp_policy_end_date", "insurer_name": "motor.policy.insurer_name",

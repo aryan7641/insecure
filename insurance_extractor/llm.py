@@ -72,7 +72,8 @@ Accuracy rules:
             return common + """
 Motor rules:
 - Standalone own-damage/private-car wording -> policy_type = OD ONLY POLICY.
-- Existing/active TP policy evidence -> type_of_vehicle = RENEWAL / ROLLOVER; absence of such evidence must not be treated as renewal.
+- Existing/active TP policy evidence -> business_type = RENEWAL / ROLLOVER; absence of such evidence must not be treated as renewal.
+- type_of_vehicle and vehicle_category describe the vehicle (for example, PRIVATE CAR / 4 WHEELER), never the policy's renewal state.
 - Use the schedule/hypothecation field for financier.
 - Existing TP fields must come from an explicit existing/active TP policy section.
 - Equivalent add-on names should map to the UI's canonical motor add-on names.

@@ -98,6 +98,7 @@ class MotorVehicle(BaseModel):
 class MotorPolicy(BaseModel):
     insurer_name: ExtractedField = Field(default_factory=ExtractedField)
     policy_type: ExtractedField = Field(default_factory=ExtractedField)
+    business_type: ExtractedField = Field(default_factory=ExtractedField)
     policy_number: ExtractedField = Field(default_factory=ExtractedField)
     policy_issue_date: ExtractedField = Field(default_factory=ExtractedField)
     policy_start_date: ExtractedField = Field(default_factory=ExtractedField)
