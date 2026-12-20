@@ -63,8 +63,8 @@ const extractPolicyPdf = async (agencyId, file, user, requestedSubtype = null) =
   try {
     let extractionResult = null;
 
-    // 4. Required extraction path: native PDF text followed by Gemini review.
-    // Never silently return a legacy/native-only result when Gemini fails.
+    // 4. Required extraction path: native PDF text followed by Groq review,
+    // with Gemini fallback. Never silently return a native-only result.
     const isV3Enabled = process.env.INSURANCE_EXTRACTOR_V3_ENABLED !== 'false';
     if (!isV3Enabled) {
       throw new AppError('AI extraction is required but the V3 extractor is disabled. Enable INSURANCE_EXTRACTOR_V3_ENABLED and retry.', 503);
@@ -84,10 +84,10 @@ const extractPolicyPdf = async (agencyId, file, user, requestedSubtype = null) =
       await extractionJob.save();
     } catch (extErr) {
       console.error('[OCR Service] Required AI extraction failed:', extErr.message);
-      throw new AppError(`Gemini extraction with Groq fallback failed: ${extErr.message}`, 503);
+      throw new AppError(`Groq extraction with Gemini fallback failed: ${extErr.message}`, 503);
     }
 
-    // Kept as a defensive guard only. Required Gemini extraction above always
+    // Kept as a defensive guard only. Required AI extraction above always
     // returns a result or throws, so a native-only review can never be shown.
     if (!extractionResult) {
       const doclingProvider = getDoclingProvider();

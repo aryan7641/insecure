@@ -17,33 +17,31 @@ class LLMExtractionError(RuntimeError):
 
 
 class CompactLLMExtractor:
-    """Semantic extractor with Gemini primary and Groq fallback.
+    """Semantic extractor with Groq primary and Gemini fallback.
 
-    The hot path intentionally keeps one remote call at most. Text is routed to only
-    relevant pages, and visual pages are rendered only when checkbox/table state cannot
-    be recovered reliably from PDF text extraction.
+    The hot path makes one Groq call; Gemini is tried only when that primary call
+    fails. Text is routed to only relevant pages, and visual pages are rendered only
+    when checkbox/table state cannot be recovered reliably from PDF text extraction.
     """
 
     def __init__(self, model: str | None = None) -> None:
-        self.model = model or os.environ.get("EXTRACTION_MODEL") or "gemini-3.5-flash-lite"
+        self.primary_provider = os.environ.get("EXTRACTION_PRIMARY_PROVIDER", "groq").strip().lower()
+        if self.primary_provider not in {"groq", "gemini", "openai"}:
+            raise LLMExtractionError("EXTRACTION_PRIMARY_PROVIDER must be groq, gemini, or openai")
+        self.groq_model = os.environ.get("GROQ_EXTRACTION_MODEL", "openai/gpt-oss-20b")
+        self.gemini_model = os.environ.get("GEMINI_EXTRACTION_MODEL", "gemini-3.5-flash-lite")
+        self.openai_model = model or os.environ.get("OPENAI_EXTRACTION_MODEL") or os.environ.get("EXTRACTION_MODEL") or "gpt-4.1-mini"
+        self.model = model or {
+            "groq": self.groq_model,
+            "gemini": self.gemini_model,
+            "openai": self.openai_model,
+        }[self.primary_provider]
         self.timeout = float(os.environ.get("EXTRACTION_TIMEOUT_SECONDS", "25"))
         self._provider = self._detect_provider()
         self.last_provider: str | None = None
 
     def _detect_provider(self) -> str:
-        # An explicitly selected model must determine its provider. Otherwise, an
-        # environment with both credentials can send a Gemini model to OpenAI (or
-        # the reverse) before the intended provider is ever attempted.
-        model_name = self.model.lower()
-        if "gpt" in model_name or "o1" in model_name or "o3" in model_name:
-            return "openai"
-        if "gemini" in model_name:
-            return "gemini"
-        if os.environ.get("OPENAI_API_KEY"):
-            return "openai"
-        if os.environ.get("GEMINI_API_KEY"):
-            return "gemini"
-        return "gemini"
+        return self.primary_provider
 
     @staticmethod
     def _schema(doc_type: str) -> Type[BaseModel]:
@@ -127,7 +125,7 @@ Health rules:
             # Try structured response parsing first
             if hasattr(client, "responses") and hasattr(client.responses, "parse"):
                 response = client.responses.parse(
-                    model=self.model,
+                    model=self.openai_model,
                     input=messages,
                     text_format=schema,
                     timeout=self.timeout,
@@ -135,7 +133,7 @@ Health rules:
                 return response.output_parsed
             elif hasattr(client.beta.chat.completions, "parse"):
                 completion = client.beta.chat.completions.parse(
-                    model=self.model,
+                    model=self.openai_model,
                     messages=messages,
                     response_format=schema,
                     timeout=self.timeout,
@@ -143,7 +141,7 @@ Health rules:
                 return completion.choices[0].message.parsed
             else:
                 completion = client.chat.completions.create(
-                    model=self.model,
+                    model=self.openai_model,
                     messages=messages,
                     response_format={"type": "json_object"},
                     timeout=self.timeout,
@@ -187,7 +185,7 @@ Health rules:
                     contents.append(types.Part.from_bytes(data=raw_bytes, mime_type=mime))
 
             response = client.models.generate_content(
-                model=self.model,
+                model=self.gemini_model,
                 contents=contents,
                 config=types.GenerateContentConfig(
                     system_instruction=system_instruction,
@@ -200,7 +198,7 @@ Health rules:
             import google.generativeai as genai
             genai.configure(api_key=api_key)
             gen_model = genai.GenerativeModel(
-                model_name=self.model,
+                model_name=self.gemini_model,
                 generation_config={"response_mime_type": "application/json", "temperature": 0.0},
                 system_instruction=system_instruction,
             )
@@ -242,7 +240,7 @@ Health rules:
         )
         try:
             completion = Groq(api_key=api_key, timeout=self.timeout).chat.completions.create(
-                model=os.environ.get("GROQ_EXTRACTION_MODEL", "openai/gpt-oss-20b"),
+                model=self.groq_model,
                 messages=[
                     {"role": "system", "content": system_instruction},
                     {"role": "user", "content": request_text},
@@ -273,42 +271,31 @@ Health rules:
         images: dict[int, str] | None = None,
     ):
         errors: list[str] = []
-        try:
-            if self._provider == "openai":
-                result = self._extract_openai(doc_type, context, requested_fields, images)
-                self.last_provider = "openai"
+        providers = {
+            "groq": (self._extract_groq, "groq"),
+            "gemini": (self._extract_gemini, "gemini"),
+            "openai": (self._extract_openai, "openai"),
+        }
+        # The production order is deliberately Groq first, Gemini second. OpenAI
+        # remains available only for direct callers that explicitly select it.
+        order = [self._provider]
+        if self._provider == "groq":
+            order.append("gemini")
+        elif self._provider == "gemini":
+            order.append("groq")
+        elif self._provider == "openai":
+            order.extend(["groq", "gemini"])
+
+        for provider in order:
+            extractor, provider_name = providers[provider]
+            try:
+                result = extractor(doc_type, context, requested_fields, images)
+                self.last_provider = provider_name
                 return result
-            result = self._extract_gemini(doc_type, context, requested_fields, images)
-            self.last_provider = "gemini"
-            return result
-        except Exception as exc:
-            errors.append(str(exc))
-            # Gemini is primary. Groq is the first fallback, including when a
-            # Gemini credential/model is unavailable or its request fails.
-            if self._provider == "gemini" and os.environ.get("GROQ_API_KEY"):
-                try:
-                    result = self._extract_groq(doc_type, context, requested_fields, images)
-                    self.last_provider = "groq"
-                    return result
-                except Exception as groq_exc:
-                    errors.append(str(groq_exc))
-            # Preserve the existing generic OpenAI capability for direct Python
-            # callers, but keep it after Groq for the deployed Gemini pipeline.
-            if self._provider == "openai" and os.environ.get("GEMINI_API_KEY"):
-                try:
-                    result = self._extract_gemini(doc_type, context, requested_fields, images)
-                    self.last_provider = "gemini"
-                    return result
-                except Exception as gemini_exc:
-                    errors.append(str(gemini_exc))
-            elif self._provider == "gemini" and os.environ.get("OPENAI_API_KEY"):
-                try:
-                    result = self._extract_openai(doc_type, context, requested_fields, images)
-                    self.last_provider = "openai"
-                    return result
-                except Exception as openai_exc:
-                    errors.append(str(openai_exc))
-            raise LLMExtractionError(f"LLM extraction failed on model {self.model}: {' | '.join(errors)}") from exc
+            except Exception as exc:
+                errors.append(f"{provider_name}: {exc}")
+
+        raise LLMExtractionError(f"LLM extraction failed on model {self.model}: {' | '.join(errors)}")
 
     async def extract_async(
         self,

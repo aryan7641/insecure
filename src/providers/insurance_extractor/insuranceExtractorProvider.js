@@ -11,12 +11,10 @@ class InsuranceExtractorProvider {
         ? 'python'
         : (fs.existsSync('/app/docling-env/bin/python3') ? '/app/docling-env/bin/python3' : 'python3')
     );
-    // The V3 policy pipeline is intentionally Gemini-only. A non-Gemini model
-    // here would make the UI claim a Gemini review that did not happen.
-    this.extractionModel = process.env.GEMINI_EXTRACTION_MODEL || process.env.EXTRACTION_MODEL || 'gemini-3.5-flash-lite';
-    if (!this.extractionModel.toLowerCase().includes('gemini')) {
-      throw new Error('GEMINI_EXTRACTION_MODEL must name a Gemini model');
-    }
+    // Groq is the mandatory first model; Gemini is handled as the Python
+    // extractor's fallback and uses its own GEMINI_EXTRACTION_MODEL setting.
+    this.extractionModel = process.env.GROQ_EXTRACTION_MODEL || 'openai/gpt-oss-20b';
+    this.geminiModel = process.env.GEMINI_EXTRACTION_MODEL || 'gemini-3.5-flash-lite';
     this.isEnabled = process.env.INSURANCE_EXTRACTOR_V3_ENABLED !== 'false';
   }
 
@@ -64,7 +62,7 @@ class InsuranceExtractorProvider {
   _runExtractor(pdfPath) {
     return new Promise((resolve, reject) => {
       if (!process.env.GEMINI_API_KEY && !process.env.GROQ_API_KEY) {
-        reject(new Error('AI extraction requires GEMINI_API_KEY or GROQ_API_KEY on the backend'));
+        reject(new Error('AI extraction requires GROQ_API_KEY or GEMINI_API_KEY on the backend'));
         return;
       }
       const backendRoot = path.resolve(__dirname, '../../..');
@@ -79,7 +77,10 @@ class InsuranceExtractorProvider {
       const env = {
         ...process.env,
         PYTHONPATH: backendRoot,
-        EXTRACTION_MODEL: this.extractionModel
+        EXTRACTION_MODEL: this.extractionModel,
+        EXTRACTION_PRIMARY_PROVIDER: 'groq',
+        GROQ_EXTRACTION_MODEL: this.extractionModel,
+        GEMINI_EXTRACTION_MODEL: this.geminiModel
       };
 
       const proc = spawn(this.pythonPath, args, {
