@@ -9,6 +9,7 @@ from insurance_extractor.normalize import normalize_extraction
 from insurance_extractor.pdf import extract_pages
 from insurance_extractor.preprocess import PageProfile, normalize_for_match, page_profiles
 from insurance_extractor.routing import build_targeted_context, select_pages, visual_pages_for_document
+from insurance_extractor.service import _should_call_llm
 from insurance_extractor.vision import render_pages_as_data_urls
 
 
@@ -56,6 +57,16 @@ def test_motor_deterministic_sample():
     assert addon["Zero Depreciation"] == "4467.40"
     assert addon["Engine Protector"] == "1120.00"
     assert addon["Key Replacement"] == "150.00"
+
+
+def test_motor_policy_is_sent_to_llm_after_deterministic_extraction():
+    motor_pdf = find_pdf("motor.pdf")
+    if not motor_pdf:
+        pytest.skip("motor.pdf not found")
+
+    result = fast_motor(page_profiles(extract_pages(motor_pdf)))
+
+    assert _should_call_llm(result) is True
 
 
 def test_vehicle_schedule_fields_is_not_tied_to_a_make_or_chassis_prefix():

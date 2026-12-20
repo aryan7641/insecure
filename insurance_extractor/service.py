@@ -43,12 +43,14 @@ def _field_count(result: ExtractionEnvelope, only_core: set[str] | None = None) 
 
 
 def _should_call_llm(result: ExtractionEnvelope) -> bool:
-    if result.document_type == "health":
-        # Member/medical/optional-cover tables are semantically/layout complex and are the LLM's job.
-        return True
-    core_total = len(CORE_MOTOR_PATHS)
-    coverage_threshold = float(os.environ.get("MOTOR_FAST_PATH_COVERAGE", "0.90"))
-    return _field_count(result, CORE_MOTOR_PATHS) < core_total * coverage_threshold
+    """Always run the configured Gemini extraction pass after native text parsing.
+
+    Deterministic extraction remains the evidence-backed source of truth: the patch
+    merger only fills missing fields and records a conflict when model output differs
+    from a verified document value. The model therefore enriches every document
+    without silently replacing reliable identifiers, dates, or amounts.
+    """
+    return True
 
 
 def _empty_fast_result(doc_type: str) -> ExtractionEnvelope:
